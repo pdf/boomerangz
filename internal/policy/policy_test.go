@@ -125,6 +125,8 @@ func TestPolicyValidation(t *testing.T) {
 		{"toggle", map[string]string{"compressed": "yes"}, false, false, "on or off"},
 		{"mapping", map[string]string{"discard": "both"}, false, false, "off, first, or all"},
 		{"removed mapping value", map[string]string{"discard": "none"}, false, false, "off, first, or all"},
+		{"pool root under first", map[string]string{"enabled": "on", "discard": "first", "local": "backup/local"}, false, false, "pool root tank under discard=first"},
+		{"pool root under all", map[string]string{"enabled": "on", "discard": "all", "local": "backup/local"}, false, true, ""},
 		{"reserved set", map[string]string{"set_prop:org.boomerangz:enabled": "on"}, false, false, "reserved"},
 		{"reserved ignore", map[string]string{"ignore_prop:org.boomerangz:state:lineage": "off"}, false, false, "reserved"},
 		{"raw encryption", map[string]string{"set_prop:encryption": "off"}, true, false, "raw encrypted"},
