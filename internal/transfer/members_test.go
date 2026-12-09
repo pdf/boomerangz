@@ -14,6 +14,7 @@ import (
 
 	"github.com/pdf/boomerangz/internal/lifecycle"
 	"github.com/pdf/boomerangz/internal/policy"
+	"github.com/pdf/boomerangz/internal/testutil/zfstest"
 	"github.com/pdf/boomerangz/internal/zfs"
 )
 
@@ -354,7 +355,7 @@ func (s treeStream) Run(_ context.Context, send zfs.SendOptions, receive zfs.Rec
 		p.create(target)
 	}
 	if s.failing[datasetOf(snapshot)] && send.ResumeToken == "" {
-		token := "token-" + target
+		token := zfstest.ResumeToken(zfstest.ResumeTokenFields{ToGUID: source.GUID, ToName: snapshot})
 		p.tokens[target] = token
 		p.resumes[token] = snapshot
 		return zfs.Progress{}, errors.New("injected receive failure")
@@ -1134,8 +1135,37 @@ func TestAbortDiscardsOnlyTheInterruptedReceives(t *testing.T) {
 func TestUnresumableReceiveNamesTheAbortCommand(t *testing.T) {
 	t.Parallel()
 	pool, request := interruptedMember(t)
-	// Without the hold its proof relies on, the resume cannot be validated,
-	// and nothing a transfer does on its own would clear the token.
+	// The snapshot the token resumes is gone from the source - pruned once
+	// nothing held it - so nothing can carry the receive on, and nothing a
+	// transfer does on its own would clear the token.
+	pool.mu.Lock()
+	var resumed string
+	for _, snapshot := range pool.resumes {
+		if datasetOf(snapshot) == "tank/home/slow" {
+			resumed = snapshot
+		}
+	}
+	pool.objects = slices.DeleteFunc(pool.objects, func(object zfs.Object) bool { return object.Name == resumed })
+	pool.mu.Unlock()
+	if resumed == "" {
+		t.Fatal("no interrupted receive of tank/home/slow")
+	}
+	engine, err := NewLocal(pool, treeStream{pool: pool}, treeInstallation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = engine.Apply(t.Context(), request, nil)
+	if err == nil || !strings.Contains(err.Error(), "boomerangz dataset abort-receive tank/home backup") {
+		t.Fatalf("err=%v, want the abort command", err)
+	}
+}
+
+// A member's interrupted receive whose proof lost its hold - as a release by
+// an earlier version left it - is resumed on its snapshot's lineage metadata
+// alone, and the member then carries on as usual.
+func TestMemberResumesWithoutHeldProof(t *testing.T) {
+	t.Parallel()
+	pool, request := interruptedMember(t)
 	for _, ref := range referencesOn(t, pool) {
 		if ref.Dataset != "tank/home/slow" {
 			continue
@@ -1158,8 +1188,12 @@ func TestUnresumableReceiveNamesTheAbortCommand(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = engine.Apply(t.Context(), request, nil)
-	if err == nil || !strings.Contains(err.Error(), "boomerangz dataset abort-receive tank/home backup") {
-		t.Fatalf("err=%v, want the abort command", err)
+	result, err := engine.Apply(t.Context(), request, nil)
+	if err != nil || !result.Verified {
+		t.Fatalf("result=%+v err=%v", result, err)
+	}
+	resumed := slices.ContainsFunc(result.Streams, func(stream Result) bool { return stream.Plan.Source == "tank/home/slow" && stream.Resumed })
+	if !resumed {
+		t.Fatalf("tank/home/slow was not resumed: streams=%+v", result.Streams)
 	}
 }

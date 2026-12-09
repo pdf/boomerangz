@@ -16,6 +16,7 @@ import (
 	"github.com/pdf/boomerangz/internal/config"
 	"github.com/pdf/boomerangz/internal/lifecycle"
 	"github.com/pdf/boomerangz/internal/policy"
+	"github.com/pdf/boomerangz/internal/testutil/zfstest"
 	"github.com/pdf/boomerangz/internal/transfer"
 	"github.com/pdf/boomerangz/internal/zfs"
 )
@@ -324,12 +325,21 @@ func (s memoryStream) Run(_ context.Context, send zfs.SendOptions, receive zfs.R
 	}
 	s.source.mu.Lock()
 	state := s.source.state(reportSource)
+	// A resumed send carries only the snapshot its token names.
+	var resumed uint64
+	if send.ResumeToken != "" {
+		token, err := zfs.ParseResumeToken(send.ResumeToken)
+		if err != nil {
+			s.source.mu.Unlock()
+			return zfs.Progress{}, err
+		}
+		resumed = token.ToGUID
+	}
 	var endpoint zfs.Object
 	for _, object := range state.Objects {
 		selected := object.Name == send.Snapshot
-		// A resume token names the held snapshot the interrupted receive was for.
-		if send.ResumeToken != "" && object.Type == "snapshot" && len(state.Holds[object.Name]) > 0 {
-			selected = true
+		if resumed != 0 {
+			selected = object.Type == "snapshot" && object.GUID == resumed
 		}
 		if selected && object.CreateTXG > endpoint.CreateTXG {
 			endpoint = object
@@ -549,7 +559,7 @@ func TestRemoteResumeReportsEachSend(t *testing.T) {
 	destination.identities[reportDestination] = zfs.DatasetIdentity{Name: reportDestination, Type: zfs.Filesystem, GUID: 20, Pool: "backup", PoolGUID: destination.identities["backup"].PoolGUID}
 	destination.states[reportDestination] = zfs.State{
 		Objects:      []zfs.Object{{Name: reportDestination, Type: "filesystem", GUID: 20, CreateTXG: 20}},
-		ResumeTokens: map[string]string{reportDestination: "1-resume-token"},
+		ResumeTokens: map[string]string{reportDestination: interruptedToken(t, source)},
 	}
 	destination.mu.Unlock()
 	// A newer snapshot appears while the receive is interrupted, so the pass
@@ -671,4 +681,23 @@ func TestRemoteOnThisHostIsRevalidatedBeforeReceiving(t *testing.T) {
 	if states := log.waitRun(t, job, from); states[len(states)-1] != "succeeded" {
 		t.Fatalf("revalidated remote job states = %v", states)
 	}
+}
+
+// interruptedToken is the resume token an interrupted send of the source's
+// newest held snapshot leaves on the destination.
+func interruptedToken(t *testing.T, source *memoryZFS) string {
+	t.Helper()
+	source.mu.Lock()
+	defer source.mu.Unlock()
+	state := source.state(reportSource)
+	var endpoint zfs.Object
+	for _, object := range state.Objects {
+		if object.Type == "snapshot" && len(state.Holds[object.Name]) > 0 && object.CreateTXG > endpoint.CreateTXG {
+			endpoint = object
+		}
+	}
+	if endpoint.Name == "" {
+		t.Fatal("no held snapshot for the interrupted send")
+	}
+	return zfstest.ResumeToken(zfstest.ResumeTokenFields{ToGUID: endpoint.GUID, ToName: endpoint.Name})
 }

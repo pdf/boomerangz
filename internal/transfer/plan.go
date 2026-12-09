@@ -196,6 +196,10 @@ type Plan struct {
 	Warnings      []string           `json:"warnings,omitempty"`
 	TargetBinding TargetBinding      `json:"target_binding"`
 	BindingNew    bool               `json:"binding_new"`
+	// Unproven marks a resume whose snapshot no held recovery proof covers.
+	// The snapshot is still the lineage's own; it is verified by GUID, and
+	// the pass after it checkpoints the newer endpoint instead.
+	Unproven bool `json:"unproven,omitempty"`
 }
 
 func datasetOf(name string) string {

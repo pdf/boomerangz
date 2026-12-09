@@ -85,6 +85,7 @@ resolves policy from `ListDatasets` output rather than a literal.
 | `replicate` turned off again: every member continuing incrementally on its own stream from the recursive replica, with no reseed | `TestGuestReplicateModeSwitch/replicate-to-per-member` |
 | Linux `canmount=noauto` ancestor preparation under an ordinary receive root | `TestGuestLocalTransfer/linux-ancestor-preparation` |
 | Resume after an interrupted receive, for both incremental modes | `TestGuestInterruptedTransferRecovery` |
+| A resume finishes the snapshot the kernel's resume token names, decoded from a real token, after a newer endpoint was protected for the target, then sends the newer endpoint - with the interrupted snapshot's proof held, and with it released | `TestGuestResumeFollowsItsToken` |
 | A destination exhausted mid-receive, the source recovery state it retains, and the retry once room returns | `TestGuestDestinationExhaustion` |
 | Raw delegated ZFS capability floor: send/recv, `-R`, `-p`, resume tokens, holds, bookmarks | `guest/delegated-matrix.sh` |
 
