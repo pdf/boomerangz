@@ -58,6 +58,11 @@ Choose the destination layout and delegation point together:
 For example, with `discard=off`, reserve `backup/archive` but create and
 delegate on `backup`; `backup/archive` must not exist before the first full
 receive. With `first` or `all`, create and delegate on `backup/archive` itself.
+A pool root such as `zroot` has no path below its pool, so `discard=first`
+would receive it onto the container itself. Boomerangz rejects that policy as
+invalid on an enabled pool root: use `discard=off` with an absent destination,
+or `discard=all` to receive it at `<destination>/zroot`.
+
 The configured `set_prop:*` and `ignore_prop:*` values change received
 properties, but they do not change this creation and ownership model.
 

@@ -141,6 +141,12 @@ func Resolve(dataset zfs.Dataset, parent *Effective, stored []zfs.Property, remo
 	if p.Discard != DiscardOff && p.Discard != DiscardFirst && p.Discard != DiscardAll {
 		p.Errors = append(p.Errors, "discard must be off, first, or all")
 	}
+	// discard=first appends the source path below its pool, and a pool root
+	// has none: its replica would be the configured destination itself, which
+	// first treats as an operator-owned container, never as a replica.
+	if p.Discard == DiscardFirst && p.Enabled && !strings.Contains(dataset.Name, "/") {
+		p.Errors = append(p.Errors, fmt.Sprintf("pool root %s under discard=first would be received onto its configured destination itself, which discard=first treats as a container; use discard=off, or discard=all to receive it beneath the destination as %s", dataset.Name, dataset.Name))
+	}
 	p.receiveProperties(encrypted)
 	slices.Sort(p.Errors)
 	slices.Sort(p.Warnings)
