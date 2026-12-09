@@ -12,6 +12,7 @@ import (
 
 	"github.com/pdf/boomerangz/internal/lifecycle"
 	"github.com/pdf/boomerangz/internal/policy"
+	"github.com/pdf/boomerangz/internal/testutil/zfstest"
 	"github.com/pdf/boomerangz/internal/zfs"
 )
 
@@ -252,11 +253,21 @@ func (s localTestStream) Run(_ context.Context, send zfs.SendOptions, receive zf
 	if s.fail {
 		return zfs.Progress{}, errors.New("injected receiver failure")
 	}
+	// A resumed send carries only the snapshot its token names, as zfs send -t
+	// does.
+	var resumed uint64
+	if send.ResumeToken != "" {
+		token, err := zfs.ParseResumeToken(send.ResumeToken)
+		if err != nil {
+			return zfs.Progress{}, err
+		}
+		resumed = token.ToGUID
+	}
 	var endpoint zfs.Object
 	for _, object := range s.backend.source.Objects {
 		selected := object.Name == send.Snapshot
-		if send.ResumeToken != "" && object.Type == "snapshot" && len(s.backend.source.Holds[object.Name]) > 0 {
-			selected = true
+		if resumed != 0 {
+			selected = object.Type == "snapshot" && object.GUID == resumed
 		}
 		if selected && object.CreateTXG > endpoint.CreateTXG {
 			endpoint = object
@@ -289,7 +300,7 @@ func TestApplyResumesHeldReceiveAfterRestart(t *testing.T) {
 	backend.inventory = append(backend.inventory, zfs.Dataset{Name: "backup/data", Type: zfs.Filesystem, EncryptionRoot: "-"})
 	backend.destination = zfs.State{
 		Objects:      []zfs.Object{{Name: "backup/data", Type: "filesystem", GUID: 20, CreateTXG: 20}},
-		ResumeTokens: map[string]string{"backup/data": "1-resume-token"},
+		ResumeTokens: map[string]string{"backup/data": resumeTokenFor(t, backend.source, request.Source)},
 	}
 
 	// A new engine instance proves recovery is reconstructed from ZFS state,
@@ -299,7 +310,7 @@ func TestApplyResumesHeldReceiveAfterRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	preview, err := restarted.Preview(t.Context(), request)
-	if err != nil || preview.Mode != "resume" || preview.Send.ResumeToken != "1-resume-token" {
+	if err != nil || preview.Mode != "resume" || preview.Send.ResumeToken != backend.destination.ResumeTokens["backup/data"] {
 		t.Fatalf("preview=%+v err=%v", preview, err)
 	}
 	// The resumed receive was already the newest endpoint, so the replanning
@@ -328,7 +339,7 @@ func TestApplyResumeSelectsEndpointProofAheadOfHeldIncrementalBase(t *testing.T)
 	if len(backend.source.Holds) < 2 {
 		t.Fatalf("incremental endpoint and base were not both held: %v", backend.source.Holds)
 	}
-	backend.destination.ResumeTokens = map[string]string{"backup/data": "1-incremental-token"}
+	backend.destination.ResumeTokens = map[string]string{"backup/data": resumeTokenFor(t, backend.source, view.Source.Objects[2].Name)}
 	restarted, err := NewLocal(backend, localTestStream{backend: backend}, fixtureInstallation)
 	if err != nil {
 		t.Fatal(err)
@@ -1025,5 +1036,164 @@ func TestBindingOnAnUnmigratedRootNamesMigrate(t *testing.T) {
 	}
 	if _, err := InspectTarget(t.Context(), backend, request, backend.source); err == nil || !strings.Contains(err.Error(), "boomerangz migrate") {
 		t.Fatalf("inspection: %v", err)
+	}
+}
+
+// resumeTokenFor returns a resume token for snapshot, or for dataset's newest
+// snapshot when given a dataset.
+func resumeTokenFor(t *testing.T, state zfs.State, name string) string {
+	t.Helper()
+	var target zfs.Object
+	for _, object := range state.Objects {
+		if object.Type != "snapshot" {
+			continue
+		}
+		if object.Name == name || (datasetOf(object.Name) == name && object.CreateTXG > target.CreateTXG) {
+			target = object
+		}
+	}
+	if target.GUID == 0 {
+		t.Fatalf("no snapshot for resume token %s", name)
+	}
+	return zfstest.ResumeToken(zfstest.ResumeTokenFields{ToGUID: target.GUID, ToName: target.Name})
+}
+
+// interruptedBehindNewer leaves an interrupted receive of the fixture's newest
+// snapshot with its token on the destination, and a newer endpoint protected
+// for the same target, as when the receiver is unreachable across snapshots.
+func interruptedBehindNewer(t *testing.T) (backend *localBackend, request Request, interrupted, newest string) {
+	t.Helper()
+	request, view := testFixture(t)
+	addDestinationBase(&view)
+	metadata, err := lifecycle.NewMetadata(fixtureLineage, time.Date(2026, 9, 6, 12, 6, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatal(err)
+	}
+	newest = "tank/data@" + metadata.Name()
+	view.Source.Objects = append(view.Source.Objects, zfs.Object{Name: newest, Type: "snapshot", GUID: 106, CreateTXG: 6})
+	for key, value := range metadata.Properties() {
+		view.Source.Properties = append(view.Source.Properties, zfs.Property{Dataset: newest, Name: key, Value: value, Source: zfs.SourceLocal})
+	}
+	interrupted = view.Source.Objects[2].Name
+	backend = &localBackend{inventory: slices.Clone(view.Inventory), source: view.Source, destination: view.Destination, destExists: true}
+	failed, err := NewLocal(backend, localTestStream{backend: backend, fail: true}, fixtureInstallation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, snapshot := range []string{interrupted, newest} {
+		pinned := request
+		pinned.Snapshot = snapshot
+		if _, err := failed.Apply(t.Context(), pinned, nil); err == nil {
+			t.Fatalf("interrupted transfer of %s succeeded", snapshot)
+		}
+	}
+	if len(backend.source.Holds[interrupted]) == 0 || len(backend.source.Holds[newest]) == 0 {
+		t.Fatalf("both endpoints were not held: %v", backend.source.Holds)
+	}
+	backend.destination.ResumeTokens = map[string]string{"backup/data": resumeTokenFor(t, backend.source, interrupted)}
+	return backend, request, interrupted, newest
+}
+
+// zfs send -t carries only the snapshot the token names, so the resume
+// finishes that one, and the plan after it carries the stream on to the newer
+// endpoint.
+func TestApplyResumesTheTokenSnapshotNotTheNewestProof(t *testing.T) {
+	t.Parallel()
+	backend, request, interrupted, newest := interruptedBehindNewer(t)
+	engine, err := NewLocal(backend, localTestStream{backend: backend}, fixtureInstallation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	preview, err := engine.Preview(t.Context(), request)
+	if err != nil || preview.Mode != "resume" || preview.Snapshot != interrupted || preview.Unproven {
+		t.Fatalf("resume preview snapshot=%s mode=%s unproven=%t err=%v, want a proven resume of %s", preview.Snapshot, preview.Mode, preview.Unproven, err, interrupted)
+	}
+	result, err := engine.Apply(t.Context(), request, nil)
+	if err != nil || !result.Verified || !result.Resumed || result.ResumedSnapshot != interrupted || result.Plan.Snapshot != newest {
+		t.Fatalf("result resumed=%v resumed_snapshot=%s snapshot=%s verified=%v err=%v", result.Resumed, result.ResumedSnapshot, result.Plan.Snapshot, result.Verified, err)
+	}
+}
+
+// A token's snapshot can outlive its recovery proof, as releases by earlier
+// versions left it. The snapshot is still this lineage's own, which is all a
+// normal plan asks of an incremental base, so it is resumed without a proof
+// and the pass after it checkpoints the newer endpoint.
+func TestApplyResumesOwnedTokenSnapshotWithoutProof(t *testing.T) {
+	t.Parallel()
+	backend, request, interrupted, newest := interruptedBehindNewer(t)
+	service, err := lifecycle.NewService(backend, fixtureInstallation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	references, err := lifecycle.References(backend.source, request.Source, fixtureLineage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	released := false
+	for _, reference := range references {
+		if reference.SnapshotName() == interrupted {
+			if err := service.ReleaseReference(t.Context(), request.Source, reference); err != nil {
+				t.Fatal(err)
+			}
+			released = true
+		}
+	}
+	if !released || len(backend.source.Holds[interrupted]) != 0 {
+		t.Fatalf("interrupted endpoint proof was not released: holds=%v", backend.source.Holds)
+	}
+	engine, err := NewLocal(backend, localTestStream{backend: backend}, fixtureInstallation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	preview, err := engine.Preview(t.Context(), request)
+	if err != nil || preview.Mode != "resume" || preview.Snapshot != interrupted || !preview.Unproven {
+		t.Fatalf("resume preview snapshot=%s mode=%s unproven=%t err=%v, want an unproven resume of %s", preview.Snapshot, preview.Mode, preview.Unproven, err, interrupted)
+	}
+	result, err := engine.Apply(t.Context(), request, nil)
+	if err != nil || !result.Verified || !result.Resumed || result.ResumedSnapshot != interrupted || result.Plan.Snapshot != newest {
+		t.Fatalf("result resumed=%v resumed_snapshot=%s snapshot=%s verified=%v err=%v", result.Resumed, result.ResumedSnapshot, result.Plan.Snapshot, result.Verified, err)
+	}
+	// The newer endpoint's pass checkpointed and retired every older proof.
+	after, err := lifecycle.References(backend.source, request.Source, fixtureLineage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, reference := range after {
+		if reference.SnapshotName() != newest {
+			t.Errorf("older proof %s survived the verified transfer", reference.SnapshotName())
+		}
+	}
+}
+
+// A token for a snapshot that is not this lineage's own - here a foreign
+// snapshot on the source - cannot be resumed: nothing says it belongs on the
+// replica. It is refused with the way out, rather than resumed and then
+// failing verification.
+func TestResumeRefusesTokenForForeignSnapshot(t *testing.T) {
+	t.Parallel()
+	request, view := testFixture(t)
+	addDestinationBase(&view)
+	backend := &localBackend{inventory: slices.Clone(view.Inventory), source: view.Source, destination: view.Destination, destExists: true}
+	failed, err := NewLocal(backend, localTestStream{backend: backend, fail: true}, fixtureInstallation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := failed.Apply(t.Context(), request, nil); err == nil {
+		t.Fatal("interrupted transfer succeeded")
+	}
+	for name, token := range map[string]string{
+		"foreign": zfstest.ResumeToken(zfstest.ResumeTokenFields{ToGUID: 103, ToName: "tank/data@foreign"}),
+		"missing": zfstest.ResumeToken(zfstest.ResumeTokenFields{ToGUID: 999, ToName: "tank/data@gone"}),
+	} {
+		backend.destination.ResumeTokens = map[string]string{"backup/data": token}
+		engine, err := NewLocal(backend, localTestStream{backend: backend}, fixtureInstallation)
+		if err != nil {
+			t.Fatal(err)
+		}
+		snapshot := map[string]string{"foreign": "tank/data@foreign", "missing": "tank/data@gone"}[name]
+		_, err = engine.Apply(t.Context(), request, nil)
+		if err == nil || !strings.Contains(err.Error(), snapshot) || !strings.Contains(err.Error(), "abort-receive") {
+			t.Errorf("%s: resume err=%v, want one naming %s and abort-receive", name, err, snapshot)
+		}
 	}
 }

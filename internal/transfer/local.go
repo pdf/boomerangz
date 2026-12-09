@@ -838,7 +838,7 @@ func (l *Local) applyOnce(ctx context.Context, request Request, stream string, r
 		return result, fmt.Errorf("source target binding changed during transfer")
 	}
 	preparedRefs, err := lifecycle.References(sourceAfter, request.Source, plan.Lineage)
-	if err != nil || !slices.ContainsFunc(preparedRefs, func(candidate lifecycle.Reference) bool { return reflect.DeepEqual(candidate, ref) }) {
+	if err != nil || (!plan.Unproven && !slices.ContainsFunc(preparedRefs, func(candidate lifecycle.Reference) bool { return reflect.DeepEqual(candidate, ref) })) {
 		return result, fmt.Errorf("source recovery proof changed during transfer")
 	}
 	// The binding proves the root's replica, which every stream is received
@@ -901,6 +901,16 @@ func (l *Local) applyOnce(ctx context.Context, request Request, stream string, r
 		if err != nil || metadata != *expected.Metadata {
 			return result, fmt.Errorf("received ownership metadata did not verify: %s", expected.Destination)
 		}
+	}
+	// An unproven resume has no proof to checkpoint or retire. It is always
+	// followed by a planned pass, which protects and checkpoints the newer
+	// endpoint and retires the older proofs then.
+	if plan.Unproven {
+		if err := l.adoptPlaceholderChildren(ctx, request, stream); err != nil {
+			return result, err
+		}
+		result.Verified = true
+		return result, nil
 	}
 	verifiedGUIDs := make(map[string]uint64, len(plan.Endpoints))
 	for _, endpoint := range plan.Endpoints {

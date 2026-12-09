@@ -23,9 +23,12 @@ dataset.
 ## Discard an interrupted receive
 
 An interrupted receive is resumed on the next transfer, and a transfer never
-discards one on its own. If resuming keeps failing - the transfer error says
-the interrupted receive cannot be resumed - discard it explicitly. Stop the
-daemon, then preview:
+discards one on its own. A resume finishes only the snapshot the interrupted
+receive was for; the same transfer then sends any newer snapshots from there.
+If resuming keeps failing - the transfer error says the interrupted receive
+cannot be resumed, for instance because the snapshot it was for has been
+pruned from the source - discard it explicitly. Stop the daemon, then
+preview:
 
 ```sh
 sudo systemctl stop boomerangz.service

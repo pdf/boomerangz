@@ -255,7 +255,7 @@ func TestRemoteTransferNamesTheSnapshotItsLastPassLanded(t *testing.T) {
 	destination.identities[reportDestination] = zfs.DatasetIdentity{Name: reportDestination, Type: zfs.Filesystem, GUID: 20, Pool: "backup", PoolGUID: destination.identities["backup"].PoolGUID}
 	destination.states[reportDestination] = zfs.State{
 		Objects:      []zfs.Object{{Name: reportDestination, Type: "filesystem", GUID: 20, CreateTXG: 20}},
-		ResumeTokens: map[string]string{reportDestination: "1-resume-token"},
+		ResumeTokens: map[string]string{reportDestination: interruptedToken(t, source)},
 	}
 	destination.mu.Unlock()
 	later := source.addSnapshot(t, 10)

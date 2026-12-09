@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -569,6 +570,144 @@ func TestGuestInterruptedTransferRecovery(t *testing.T) {
 				t.Fatalf("unexpected %s recovery reference: found=%t checkpointed=%t retained=%t refs=%+v holds=%v", mode, found, checkpointed, retained, references, sourceState.Holds)
 			}
 			t.Logf("%s interrupted receive resumed from durable state on %s", mode, destination)
+		})
+	}
+}
+
+// An interrupted receive whose target gains a newer protected endpoint before
+// it resumes, as when snapshots keep being taken while the destination is
+// unreachable. zfs send -t carries only the snapshot the kernel's token names,
+// so the resume must verify that snapshot and leave the newer endpoint to the
+// pass after it, rather than expect the newest proof from the resume. The
+// unproven case has lost the interrupted snapshot's proof, as a release by an
+// earlier version left it, and resumes on the snapshot's lineage metadata.
+func TestGuestResumeFollowsItsToken(t *testing.T) {
+	runID := os.Getenv("BOOMERANGZ_TRANSFER_GUEST_RUN")
+	if runID == "" {
+		t.Fatal("BOOMERANGZ_TRANSFER_GUEST_RUN is unset: the disposable guest harness did not provide a run ID")
+	}
+	sourceDevice := os.Getenv("BOOMERANGZ_INTEGRATION_SOURCE_DEVICE")
+	destinationDevice := os.Getenv("BOOMERANGZ_INTEGRATION_DESTINATION_DEVICE")
+	if sourceDevice == "" || destinationDevice == "" {
+		t.Fatal("source and destination test devices are required")
+	}
+	sourcePool, err := zfstest.VerifyGuestPool(t.Context(), runID, zfstest.SourceDisk, sourceDevice)
+	if err != nil {
+		t.Fatal(err)
+	}
+	destinationPool, err := zfstest.VerifyGuestPool(t.Context(), runID, zfstest.DestinationDisk, destinationDevice)
+	if err != nil {
+		t.Fatal(err)
+	}
+	direct, err := zfs.NewDirect("zfs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const installation = "abcdefab-cdef-4abc-8def-abcdefabcdef"
+	snapshots, err := lifecycle.NewService(direct, installation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream, err := zfs.NewLocalStream("zfs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, proven := range []bool{true, false} {
+		name := map[bool]string{true: "proven", false: "unproven"}[proven]
+		t.Run(name, func(t *testing.T) {
+			source := zfstest.PayloadVolume(t, zfstest.FixtureName(sourcePool, "resume-token-"+name), 256, 32)
+			destination := destinationPool + "/data/resume-token-" + name + "-" + time.Now().UTC().Format("150405000")
+			zfstest.RegisterCleanup(t, destination)
+			if output, err := exec.CommandContext(t.Context(), "zfs", "set", policy.Namespace+"enabled=on", policy.Namespace+"incremental=all", policy.Namespace+"local="+destination, source).CombinedOutput(); err != nil {
+				t.Fatalf("configure source: %v: %s", err, output)
+			}
+			rows, err := direct.GetStoredProperties(t.Context(), []string{source})
+			if err != nil {
+				t.Fatal(err)
+			}
+			effective := policy.Resolve(zfs.Dataset{Name: source, Type: zfs.Volume, EncryptionRoot: "-"}, nil, rows, nil)
+			snapshotAt := func(t *testing.T, at time.Time) (string, uint64) {
+				t.Helper()
+				metadata, err := snapshots.CreateSnapshot(t.Context(), source, []string{source}, at, effective)
+				if err != nil {
+					t.Fatal(err)
+				}
+				name := source + "@" + metadata.Name()
+				output, err := exec.CommandContext(t.Context(), "zfs", "get", "-H", "-p", "-o", "value", "guid", name).Output()
+				if err != nil {
+					t.Fatal(err)
+				}
+				guid, err := strconv.ParseUint(strings.TrimSpace(string(output)), 10, 64)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return name, guid
+			}
+			interruptedSnapshot, interruptedGUID := snapshotAt(t, time.Now().UTC())
+			interrupted, err := transfer.NewLocal(direct, interruptedReceiveStream{}, installation)
+			if err != nil {
+				t.Fatal(err)
+			}
+			result, err := interrupted.Apply(t.Context(), transfer.Request{Source: source, DestinationRoot: destination, Snapshot: interruptedSnapshot, Policy: effective}, nil)
+			if err == nil || len(result.ResumeDatasets) != 1 {
+				t.Fatalf("interrupted result=%+v err=%v", result, err)
+			}
+
+			// The decoder reads the kernel's own token.
+			destinationState, err := direct.InspectState(t.Context(), destination, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			token, err := zfs.ParseResumeToken(destinationState.ResumeTokens[destination])
+			if err != nil {
+				t.Fatalf("decode kernel resume token %q: %v", destinationState.ResumeTokens[destination], err)
+			}
+			if token.ToGUID != interruptedGUID || token.ToName != interruptedSnapshot || token.FromGUID != 0 {
+				t.Fatalf("kernel resume token=%+v, want a full stream of %s (guid %d)", token, interruptedSnapshot, interruptedGUID)
+			}
+
+			// A newer endpoint is protected for the target, as the daemon
+			// protects each new snapshot while the destination is unreachable.
+			newerSnapshot, _ := snapshotAt(t, time.Now().UTC().Add(time.Second))
+			target := "local:" + destination
+			if _, err := snapshots.ProtectSet(t.Context(), source, source, []string{newerSnapshot}, target); err != nil {
+				t.Fatal(err)
+			}
+			if !proven {
+				sourceState, err := direct.InspectState(t.Context(), source, false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				lineage, err := lifecycle.RootAuthority(sourceState, source, installation)
+				if err != nil {
+					t.Fatal(err)
+				}
+				references, err := lifecycle.References(sourceState, source, lineage)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, reference := range references {
+					if reference.SnapshotName() == interruptedSnapshot {
+						if err := snapshots.ReleaseReference(t.Context(), source, reference); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+			}
+			restarted, err := transfer.NewLocal(direct, stream, installation)
+			if err != nil {
+				t.Fatal(err)
+			}
+			request := transfer.Request{Source: source, DestinationRoot: destination, Snapshot: newerSnapshot, Policy: effective}
+			preview, err := restarted.Preview(t.Context(), request)
+			if err != nil || preview.Mode != "resume" || preview.Snapshot != interruptedSnapshot || preview.Unproven == proven {
+				t.Fatalf("resume preview snapshot=%s mode=%s unproven=%t err=%v", preview.Snapshot, preview.Mode, preview.Unproven, err)
+			}
+			recovered, err := restarted.Apply(t.Context(), request, nil)
+			if err != nil || !recovered.Verified || !recovered.Resumed || recovered.ResumedSnapshot != interruptedSnapshot || recovered.Plan.Snapshot != newerSnapshot {
+				t.Fatalf("recovered resumed=%t resumed_snapshot=%s snapshot=%s verified=%t err=%v", recovered.Resumed, recovered.ResumedSnapshot, recovered.Plan.Snapshot, recovered.Verified, err)
+			}
+			t.Logf("resumed %s from its token, then sent %s", interruptedSnapshot, newerSnapshot)
 		})
 	}
 }
