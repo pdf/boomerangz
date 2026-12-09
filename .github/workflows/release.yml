@@ -58,11 +58,13 @@ jobs:
           set -euo pipefail
           for binary in dist/boomerangz_linux_*/boomerangz; do
             file "$binary" | grep -F 'statically linked'
-            if readelf -l "$binary" | grep -q 'Requesting program interpreter'; then
+            program_headers=$(readelf -l "$binary")
+            if grep -q 'Requesting program interpreter' <<<"$program_headers"; then
               echo "release binary has a program interpreter: $binary" >&2
               exit 1
             fi
-            if readelf -d "$binary" | grep -q '(NEEDED)'; then
+            dynamic_section=$(readelf -d "$binary")
+            if grep -q '(NEEDED)' <<<"$dynamic_section"; then
               echo "release binary has a dynamic dependency: $binary" >&2
               exit 1
             fi

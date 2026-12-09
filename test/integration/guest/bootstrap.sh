@@ -33,7 +33,7 @@ verify_disk() {
 		fail "$resolved has unexpected serial $serial"
 	child_count=$(lsblk -nr -o NAME -- "$resolved" | wc -l)
 	[[ $allow_children == yes || $child_count -eq 1 ]] || fail "$resolved has child block devices"
-	findmnt -rn -S "$resolved" | grep -q . && fail "$resolved is mounted"
+	[[ -z $(findmnt -rn -S "$resolved") ]] || fail "$resolved is mounted"
 	printf '%s\n' "$resolved"
 }
 
