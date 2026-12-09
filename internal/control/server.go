@@ -567,9 +567,13 @@ func (s *Server) validateEndpoint(name string, definition config.ListenerConfig,
 	return nil
 }
 
-// Reload validates and replaces listener definitions. New addresses are bound
-// before the active set changes. Same-address replacements are fully validated,
-// then rebound with rollback to the previous definition on failure.
+// Reload validates and replaces listener definitions. Endpoints are matched to
+// the next definitions by address, not by name, because the address is what a
+// listener holds: a listener renamed on its address, or two listeners swapping
+// addresses, must free the address before it can be bound again. New addresses
+// are bound before the active set changes. An address an active endpoint holds
+// is fully validated first, then rebound with rollback to the previous endpoint
+// on failure.
 func (s *Server) Reload(cfg config.Config) error {
 	if err := cfg.Validate(); err != nil {
 		return err
@@ -583,91 +587,97 @@ func (s *Server) Reload(cfg config.Config) error {
 		return fmt.Errorf("identity_dir must remain unchanged during listener reload")
 	}
 	nextDefinitions := normalizedDefinitions(cfg)
+	holders := make(map[string]*serverEndpoint, len(s.endpoints))
+	for _, endpoint := range s.endpoints {
+		holders[endpointAddress(endpoint.definition)] = endpoint
+	}
+	names := make([]string, 0, len(nextDefinitions))
+	for name := range nextDefinitions {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+
+	next := make(map[string]*serverEndpoint, len(nextDefinitions))
 	staged := make(map[string]*serverEndpoint)
-	for name, definition := range nextDefinitions {
-		previous, exists := s.endpoints[name]
-		if exists && endpointUnchanged(previous, definition, cfg.Paths.IdentityDir) {
+	// rebinds maps a next name to the active endpoint holding its address.
+	rebinds := make(map[string]*serverEndpoint)
+	var rebindOrder []string
+	closeStaged := func() {
+		for _, candidate := range staged {
+			_ = closeEndpoint(candidate)
+		}
+	}
+	for _, name := range names {
+		definition := nextDefinitions[name]
+		holder := holders[endpointAddress(definition)]
+		if holder != nil && holder.name == name && endpointUnchanged(holder, definition, cfg.Paths.IdentityDir) {
+			next[name] = holder
 			continue
 		}
-		if exists && endpointAddress(previous.definition) == endpointAddress(definition) {
+		if holder != nil {
 			if err := s.validateEndpoint(name, definition, cfg.Paths.IdentityDir); err != nil {
+				closeStaged()
 				return fmt.Errorf("listener %s: %w", name, err)
 			}
+			rebinds[name] = holder
+			rebindOrder = append(rebindOrder, name)
 			continue
 		}
 		endpoint, err := s.buildEndpoint(name, definition, cfg.Paths.IdentityDir)
 		if err != nil {
-			for _, candidate := range staged {
-				_ = closeEndpoint(candidate)
-			}
+			closeStaged()
 			return fmt.Errorf("listener %s: %w", name, err)
 		}
 		staged[name] = endpoint
 	}
 
-	replaced := make(map[string]*serverEndpoint)
-	for name, definition := range nextDefinitions {
-		previous, exists := s.endpoints[name]
-		if !exists || endpointUnchanged(previous, definition, cfg.Paths.IdentityDir) || endpointAddress(previous.definition) != endpointAddress(definition) {
+	for index, name := range rebindOrder {
+		holder := rebinds[name]
+		s.retireEndpointLocked(holder)
+		endpoint, err := s.buildEndpoint(name, nextDefinitions[name], cfg.Paths.IdentityDir)
+		if err == nil {
+			next[name] = endpoint
 			continue
 		}
-		s.retireEndpointLocked(previous)
-		endpoint, err := s.buildEndpoint(name, definition, cfg.Paths.IdentityDir)
-		if err != nil {
-			rollback, rollbackErr := s.buildEndpoint(name, previous.definition, s.config.Paths.IdentityDir)
-			if rollbackErr == nil {
-				s.startEndpoint(rollback)
-				s.endpoints[name] = rollback
+		var rollbackErr error
+		for _, rebound := range rebindOrder[:index+1] {
+			if replacement := next[rebound]; replacement != nil {
+				_ = closeEndpoint(replacement)
 			}
-			for replacedName, old := range replaced {
-				_ = closeEndpoint(s.endpoints[replacedName])
-				restored, restoreErr := s.buildEndpoint(replacedName, old.definition, s.config.Paths.IdentityDir)
-				if restoreErr == nil {
-					s.startEndpoint(restored)
-					s.endpoints[replacedName] = restored
-				}
-				rollbackErr = errors.Join(rollbackErr, restoreErr)
+			previous := rebinds[rebound]
+			restored, restoreErr := s.buildEndpoint(previous.name, previous.definition, s.config.Paths.IdentityDir)
+			if restoreErr != nil {
+				delete(s.endpoints, previous.name)
+				rollbackErr = errors.Join(rollbackErr, fmt.Errorf("restore listener %s: %w", previous.name, restoreErr))
+				continue
 			}
-			for _, candidate := range staged {
-				_ = closeEndpoint(candidate)
-			}
-			s.refreshViewsLocked()
-			return errors.Join(fmt.Errorf("listener %s: %w", name, err), rollbackErr)
+			s.startEndpoint(restored)
+			s.endpoints[previous.name] = restored
 		}
-		replaced[name] = previous
-		s.endpoints[name] = endpoint
-	}
-	for name := range replaced {
-		s.startEndpoint(s.endpoints[name])
-	}
-	for _, endpoint := range staged {
-		s.startEndpoint(endpoint)
+		closeStaged()
+		s.refreshViewsLocked()
+		return errors.Join(fmt.Errorf("listener %s: %w", name, err), rollbackErr)
 	}
 
-	var retired []*serverEndpoint
-	for name, endpoint := range s.endpoints {
-		definition, exists := nextDefinitions[name]
-		if exists && reflect.DeepEqual(endpoint.definition, definition) {
-			continue
-		}
-		if replacement := staged[name]; replacement != nil {
-			s.endpoints[name] = replacement
-			retired = append(retired, endpoint)
-			continue
-		}
-		if _, wasReplaced := replaced[name]; wasReplaced {
-			continue
-		}
-		if !exists {
-			delete(s.endpoints, name)
-			retired = append(retired, endpoint)
-		}
+	for _, name := range rebindOrder {
+		s.startEndpoint(next[name])
 	}
 	for name, endpoint := range staged {
-		if _, exists := s.endpoints[name]; !exists {
-			s.endpoints[name] = endpoint
-		}
+		s.startEndpoint(endpoint)
+		next[name] = endpoint
 	}
+	retiring := make(map[*serverEndpoint]bool, len(rebinds))
+	for _, holder := range rebinds {
+		retiring[holder] = true
+	}
+	var retired []*serverEndpoint
+	for name, endpoint := range s.endpoints {
+		if next[name] == endpoint || retiring[endpoint] {
+			continue
+		}
+		retired = append(retired, endpoint)
+	}
+	s.endpoints = next
 	s.config = cfg.Clone()
 	s.refreshViewsLocked()
 	for _, endpoint := range retired {
