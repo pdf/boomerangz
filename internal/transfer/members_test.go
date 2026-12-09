@@ -1022,6 +1022,57 @@ func TestRemoteMemberNeedsTheConfiguredRootUnderDiscardOff(t *testing.T) {
 	}
 }
 
+func TestLocalContainerRootMustExistUnderDiscardAll(t *testing.T) {
+	t.Parallel()
+	// Under discard=all the configured root is a container the operator
+	// creates; the replica is received beneath it. The error must name the
+	// configured root as what is missing, not as some other parent.
+	pool, request, service := treeRoot(t)
+	request.DestinationRoot = "backup/local"
+	request.Policy.Local = []string{"backup/local"}
+	for i := range request.Members {
+		request.Members[i].Policy.Local = []string{"backup/local"}
+	}
+	snapshotAt(t, service, request, time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC), "tank/home")
+	engine, err := NewLocal(pool, treeStream{pool: pool}, treeInstallation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = engine.Apply(t.Context(), request, nil)
+	if err == nil || !strings.Contains(err.Error(), "configured root backup/local does not exist") || !strings.Contains(err.Error(), "discard=all") {
+		t.Fatalf("err=%v, want the configured root named as missing", err)
+	}
+	if pool.exists("backup/local") {
+		t.Fatal("the configured container root was created")
+	}
+	pool.create("backup/local")
+	result, err := engine.Apply(t.Context(), request, nil)
+	if err != nil || !result.Verified || !pool.exists("backup/local/home") {
+		t.Fatalf("result=%+v err=%v", result, err)
+	}
+}
+
+func TestLocalParentMustExistUnderDiscardOff(t *testing.T) {
+	t.Parallel()
+	// Under discard=off the configured root is the replica, created from its
+	// parent; the error must name that parent as what is missing.
+	pool, request, service := treeRoot(t)
+	request.DestinationRoot = "backup/absent/local"
+	request.Policy.Discard, request.Policy.Local = policy.DiscardOff, []string{"backup/absent/local"}
+	for i := range request.Members {
+		request.Members[i].Policy.Discard, request.Members[i].Policy.Local = policy.DiscardOff, []string{"backup/absent/local"}
+	}
+	snapshotAt(t, service, request, time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC), "tank/home")
+	engine, err := NewLocal(pool, treeStream{pool: pool}, treeInstallation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = engine.Apply(t.Context(), request, nil)
+	if err == nil || !strings.Contains(err.Error(), "backup/absent, the parent of configured root backup/absent/local, does not exist") {
+		t.Fatalf("err=%v, want the configured root's parent named as missing", err)
+	}
+}
+
 // interruptedMember leaves tank/home/slow's receive interrupted on backup.
 func interruptedMember(t *testing.T) (*treePool, Request) {
 	t.Helper()
