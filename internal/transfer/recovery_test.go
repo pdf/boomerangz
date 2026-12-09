@@ -217,3 +217,48 @@ func TestRoadwarriorCountsFailedAttempts(t *testing.T) {
 		}
 	}
 }
+
+// A send cut off mid-stream can leave a resume token for its endpoint, and
+// resuming needs that endpoint's recovery reference. Newer work superseding it
+// while the destination is unreachable must not release it. An attempt that
+// never began sending left nothing to resume, so its endpoint is still
+// coalesced away, and a verified transfer clears the mark.
+func TestPendingSetKeepsInterruptedEndpointProof(t *testing.T) {
+	t.Parallel()
+	target := "native://backup.example.net:6943/tank/backups"
+	interrupted := PendingSnapshot{Name: "tank/data@interrupted", CreateTXG: 10}
+	probed := PendingSnapshot{Name: "tank/data@probed", CreateTXG: 20}
+	newest := PendingSnapshot{Name: "tank/data@newest", CreateTXG: 30}
+	request := Request{Source: "tank/data"}
+	var pending PendingSet
+	attempt := func(t *testing.T, result Result) {
+		t.Helper()
+		_, reserved, err := pending.BeginStreams(request, target)
+		if err != nil || len(reserved) != 1 {
+			t.Fatalf("reserved=%v err=%v", reserved, err)
+		}
+		pending.FinishStreams(target, reserved, result)
+	}
+	if _, err := pending.Offer("tank/data", target, interrupted); err != nil {
+		t.Fatal(err)
+	}
+	attempt(t, Result{Plan: Plan{Source: "tank/data", Snapshot: interrupted.Name}, Streamed: true})
+	result, err := pending.Coalesce("tank/data", target, probed)
+	if err != nil || !result.Changed || result.Superseded != interrupted || result.ReleaseSuperseded {
+		t.Fatalf("superseding an interrupted endpoint result=%+v err=%v, want it kept", result, err)
+	}
+	attempt(t, Result{Plan: Plan{Source: "tank/data", Snapshot: probed.Name}})
+	result, err = pending.Coalesce("tank/data", target, newest)
+	if err != nil || result.Superseded != probed || !result.ReleaseSuperseded {
+		t.Fatalf("superseding an endpoint that never streamed result=%+v err=%v, want it released", result, err)
+	}
+	attempt(t, Result{Plan: Plan{Source: "tank/data", Snapshot: newest.Name}, Streamed: true, Verified: true})
+	if _, err := pending.Offer("tank/data", target, interrupted); err != nil {
+		t.Fatal(err)
+	}
+	later := PendingSnapshot{Name: "tank/data@later", CreateTXG: 40}
+	result, err = pending.Coalesce("tank/data", target, later)
+	if err != nil || !result.ReleaseSuperseded {
+		t.Fatalf("a verified transfer did not clear the interrupted mark: result=%+v err=%v", result, err)
+	}
+}

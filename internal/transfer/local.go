@@ -78,9 +78,12 @@ type Result struct {
 	ResumeDatasets []string     `json:"resume_datasets,omitempty"`
 	// Resumed is set when the stream completed an interrupted receive before
 	// planning again; ResumedSnapshot names the endpoint that receive was for.
-	Resumed         bool     `json:"resumed,omitempty"`
-	ResumedSnapshot string   `json:"resumed_snapshot,omitempty"`
-	Streams         []Result `json:"streams,omitempty"`
+	Resumed         bool   `json:"resumed,omitempty"`
+	ResumedSnapshot string `json:"resumed_snapshot,omitempty"`
+	// Streamed is set once the stream's send began, so an unverified result
+	// may have left an interrupted receive on the destination.
+	Streamed bool     `json:"streamed,omitempty"`
+	Streams  []Result `json:"streams,omitempty"`
 }
 
 func destinationPermissions(plan Plan) []string {
@@ -791,6 +794,7 @@ func (l *Local) applyOnce(ctx context.Context, request Request, stream string, r
 		if err != nil {
 			return result, err
 		}
+		result.Streamed = true
 		result.Progress, err = l.stream.Run(ctx, plan.Send, plan.Receive, result.Estimate, report.progress())
 		if err != nil {
 			probeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
