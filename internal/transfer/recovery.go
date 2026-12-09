@@ -34,6 +34,12 @@ type PendingSet struct {
 	mu     sync.Mutex
 	jobs   map[string]PendingSnapshot
 	active map[string]PendingSnapshot
+	// interrupted holds, per pair, the endpoints whose attempt began sending
+	// and did not verify. The destination may keep a resume token for any of
+	// them, and resuming needs that endpoint's recovery reference, so none is
+	// released when newer work supersedes it. A verified transfer clears the
+	// pair: it retires every older reference itself.
+	interrupted map[string]map[string]bool
 }
 
 func pendingKey(source, target string) (string, error) {
@@ -75,7 +81,7 @@ func (p *PendingSet) Coalesce(source, target string, snapshot PendingSnapshot) (
 	result := CoalesceResult{Changed: true}
 	if exists {
 		result.Superseded = current
-		result.ReleaseSuperseded = p.active[key] != current
+		result.ReleaseSuperseded = p.active[key] != current && !p.interrupted[key][current.Name]
 	}
 	return result, nil
 }
@@ -109,11 +115,30 @@ func (p *PendingSet) End(source, target string, snapshot PendingSnapshot, comple
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.endLocked(key, snapshot, complete, false)
+}
+
+// endLocked ends an attempt. One that began sending and did not complete
+// marks its endpoint interrupted; a completed one clears the pair's marks.
+func (p *PendingSet) endLocked(key string, snapshot PendingSnapshot, complete, streamed bool) {
 	if p.active[key] == snapshot {
 		delete(p.active, key)
 	}
-	if complete && p.jobs[key] == snapshot {
-		delete(p.jobs, key)
+	if complete {
+		delete(p.interrupted, key)
+		if p.jobs[key] == snapshot {
+			delete(p.jobs, key)
+		}
+		return
+	}
+	if streamed {
+		if p.interrupted == nil {
+			p.interrupted = make(map[string]map[string]bool)
+		}
+		if p.interrupted[key] == nil {
+			p.interrupted[key] = make(map[string]bool)
+		}
+		p.interrupted[key][snapshot.Name] = true
 	}
 }
 
@@ -191,17 +216,29 @@ func (p *PendingSet) BeginStreams(request Request, target string) (Request, []Re
 	return request, reserved, nil
 }
 
-// FinishStreams ends reservations made by BeginStreams against result.
+// FinishStreams ends reservations made by BeginStreams against result. A
+// stream that began sending and did not verify keeps its endpoint's recovery
+// reference past any newer work that supersedes it.
 func (p *PendingSet) FinishStreams(target string, reserved []Reservation, result Result) {
 	verified := make(map[string]string)
+	streamed := make(map[string]bool)
 	for _, stream := range StreamResults(result) {
 		if stream.Verified {
 			verified[stream.Plan.Source] = stream.Plan.Snapshot
 		}
+		if stream.Streamed {
+			streamed[stream.Plan.Source] = true
+		}
 	}
 	for _, reservation := range reserved {
 		snapshot, ok := verified[reservation.Stream]
-		p.End(reservation.Stream, target, reservation.Snapshot, ok && snapshot == reservation.Snapshot.Name)
+		key, err := pendingKey(reservation.Stream, target)
+		if err != nil {
+			continue
+		}
+		p.mu.Lock()
+		p.endLocked(key, reservation.Snapshot, ok && snapshot == reservation.Snapshot.Name, streamed[reservation.Stream])
+		p.mu.Unlock()
 	}
 }
 
