@@ -307,12 +307,12 @@ func runPairingCreate(out io.Writer, cfg config.Config, listenerName, clientCert
 	return encoder.Encode(bundle)
 }
 
-func runPairingImport(out io.Writer, cfg config.Config, name, path string) error {
+func runPairingImport(out io.Writer, cfg config.Config, name, path string, replace bool) error {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return err
 	}
-	stored, err := control.ImportPairingBundle(cfg.Paths.CredentialsDir, name, data)
+	stored, err := control.ImportPairingBundle(cfg.Paths.CredentialsDir, name, data, replace)
 	if err != nil {
 		return err
 	}

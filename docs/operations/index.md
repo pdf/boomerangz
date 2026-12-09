@@ -394,7 +394,8 @@ as changed when the contents of its client CA file changed, because the CA is
 read when the listener starts. Renaming a listener on the same address, or
 swapping addresses between listeners, replaces it in place. A listener using
 managed TLS keeps its identity under its name, so a renamed one presents a new
-server CA, and clients paired with the old name must be paired again. A
+server CA, and clients paired with the old name must be paired again; see
+[Rename a listener with a managed identity](/guide/remotes#rename-a-listener-with-a-managed-identity). A
 listener that is moved, renamed, replaced or removed
 stops accepting before the reload returns, and its clients' existing
 connections start no new calls. Calls already running on it, such as

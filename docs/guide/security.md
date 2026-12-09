@@ -103,6 +103,10 @@ an externally managed server certificate, configure both `tls_cert` and
 specific CA. `pairing_pin_certificate = true` additionally pins the server
 public key while retaining normal CA, hostname, validity, and usage checks.
 
+A managed server CA belongs to the listener's name. Renaming a listener that
+uses one gives it a new CA, and its clients must be paired again; see
+[Rename a listener with a managed identity](./remotes#rename-a-listener-with-a-managed-identity).
+
 ## Protect persistent identity
 
 `/var/lib/boomerangz/identity` establishes which installation may manage an

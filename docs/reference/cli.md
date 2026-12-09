@@ -88,7 +88,7 @@ preview is blocked when a named root keeps no state for the target.
 | Command | Options and arguments |
 | --- | --- |
 | `boomerangz pairing create` | `--listener NAME`, repeatable `--scope VALUE`, `--expires-in DURATION`, and paired `--client-cert PATH`/`--client-key PATH`. |
-| `boomerangz pairing import NAME BUNDLE` | Store a received bundle under a local credential name. |
+| `boomerangz pairing import NAME BUNDLE` | Store a received bundle under a local credential name. An existing credential of that name is refused unless `--replace` is given, which swaps it for the new bundle in one step; run `config reload` afterwards so the daemon uses it. |
 | `boomerangz pairing list` | List credentials issued or imported by this installation. |
 | `boomerangz pairing revoke ID` | Revoke one issued pairing. |
 

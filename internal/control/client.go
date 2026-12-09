@@ -236,8 +236,9 @@ func CreateListenerPairing(store *TokenStore, identityDir, listenerName string, 
 	return bundle, nil
 }
 
-// ImportPairingBundle validates and stores a client bundle with restrictive permissions.
-func ImportPairingBundle(credentialsDir, name string, data []byte) (string, error) {
+// ImportPairingBundle validates and stores a client bundle with restrictive
+// permissions. It refuses a name that is already stored unless replace is set.
+func ImportPairingBundle(credentialsDir, name string, data []byte, replace bool) (string, error) {
 	if name == "" || strings.ContainsAny(name, "/\\\x00\r\n") {
 		return "", fmt.Errorf("credential name is invalid")
 	}
@@ -295,7 +296,17 @@ func ImportPairingBundle(credentialsDir, name string, data []byte) (string, erro
 	if err := errors.Join(writeErr, file.Sync(), file.Close()); err != nil {
 		return "", err
 	}
-	if err := os.Link(file.Name(), path); err != nil {
+	// A replacement renames over the existing bundle, so a reader sees either
+	// the old credential or the new one, never neither. Otherwise the link
+	// refuses an existing name.
+	if replace {
+		if err := os.Rename(file.Name(), path); err != nil {
+			return "", err
+		}
+	} else if err := os.Link(file.Name(), path); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return "", fmt.Errorf("credential %s already exists; pass --replace to replace it", name)
+		}
 		return "", err
 	}
 	directory, err := os.Open(credentialsDir)

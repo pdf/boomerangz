@@ -301,6 +301,40 @@ daemon can read it.
 Treat pairing bundles as secrets. See [Secure your deployment](./security) for
 authentication choices and certificate trust.
 
+### Rename a listener with a managed identity
+
+A managed server identity belongs to the listener's name, the `NAME` in
+`[listeners.NAME]`, and is kept under
+`/var/lib/boomerangz/identity/pki/listeners/NAME/`. Renaming the listener gives
+it a new server CA. Pairings issued under the old name do not trust it, and
+their clients fail TLS verification until they are paired again. A listener
+with its own `tls_cert` and `tls_key` keeps its certificate across a rename,
+and its pairings keep working.
+
+The old name's identity is not removed, so renaming the listener back restores
+the CA those pairings trust. To complete the rename instead, pair each client
+again after reloading the receiving host. On the receiving host:
+
+```sh
+umask 077
+sudo boomerangz pairing create \
+  --listener backups \
+  --scope replicate >home-backup-pairing.json
+```
+
+On the source host, replace the existing credential with the new bundle and
+reload, so every remote using that credential picks it up without a
+configuration change:
+
+```sh
+sudo boomerangz pairing import --replace home-backup home-backup-pairing.json
+boomerangz config reload
+```
+
+`--replace` swaps the stored bundle in one step, so the daemon never finds the
+credential missing. Back on the receiving host, find the old pairing with
+`boomerangz pairing list` and revoke it with `boomerangz pairing revoke ID`.
+
 ## Check destination permissions
 
 Whichever transport a destination uses, the daemon checks its delegation once
