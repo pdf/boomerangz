@@ -35,11 +35,12 @@ if [[ -n $integration_shard && (-n $integration_stages || -n $integration_filter
 	printf 'boomerangz integration: a shard runs whole stages and takes no stage or test filter\n' >&2
 	exit 1
 fi
-readonly stage_lister=$repository/test/integration/guest/run-common.sh
+known_stages=$("$repository/test/integration/guest/run-common.sh" --list-stages)
+readonly known_stages
 for requested in ${integration_stages//,/ } ${integration_shard//,/ }; do
-	"$stage_lister" --list-stages | grep -qxF -- "$requested" || {
+	grep -qxF -- "$requested" <<<"$known_stages" || {
 		printf 'boomerangz integration: unknown stage %q; known stages: %s\n' \
-			"$requested" "$("$stage_lister" --list-stages | tr '\n' ' ')" >&2
+			"$requested" "$(tr '\n' ' ' <<<"$known_stages")" >&2
 		exit 1
 	}
 done

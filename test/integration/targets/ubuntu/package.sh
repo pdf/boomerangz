@@ -92,7 +92,7 @@ SOURCES
 
 verify_install() {
 	local expected_version=$1
-	local reported
+	local reported program_headers dynamic_section
 	[[ $(dpkg-query -W -f='${Status} ${Version}' boomerangz) == "install ok installed $expected_version" ]]
 	reported=$(boomerangz version --json)
 	if [[ -n $expected_binary_version ]]; then
@@ -101,8 +101,10 @@ verify_install() {
 		[[ $reported != *\"version\":\"devel\"* ]]
 	fi
 	[[ $reported == *\"commit\":\"$commit\"* ]]
-	if readelf -l /usr/bin/boomerangz | grep -q 'Requesting program interpreter' ||
-		readelf -d /usr/bin/boomerangz | grep -q '(NEEDED)'; then
+	program_headers=$(readelf -l /usr/bin/boomerangz)
+	dynamic_section=$(readelf -d /usr/bin/boomerangz)
+	if grep -q 'Requesting program interpreter' <<<"$program_headers" ||
+		grep -q '(NEEDED)' <<<"$dynamic_section"; then
 		printf 'packaged executable is not static\n' >&2
 		exit 1
 	fi

@@ -73,7 +73,7 @@ package_path() {
 
 verify_install() {
 	local package_name=$1 expected_version=$2 linkage=$3
-	local reported
+	local reported program_headers dynamic_section file_header
 	reported=$(boomerangz version --json)
 	if [[ -n $expected_version ]]; then
 		[[ $reported == *\"version\":\"$expected_version\"* ]]
@@ -83,11 +83,17 @@ verify_install() {
 	[[ $reported == *\"commit\":\"$commit\"* ]]
 	case "$linkage" in
 		static)
-			! readelf -l /usr/bin/boomerangz | grep -q 'Requesting program interpreter'
-			! readelf -d /usr/bin/boomerangz | grep -q '(NEEDED)'
+			program_headers=$(readelf -l /usr/bin/boomerangz)
+			dynamic_section=$(readelf -d /usr/bin/boomerangz)
+			if grep -q 'Requesting program interpreter' <<<"$program_headers" ||
+				grep -q '(NEEDED)' <<<"$dynamic_section"; then
+				printf 'packaged executable is not static\n' >&2
+				exit 1
+			fi
 			;;
 		pie)
-			readelf -h /usr/bin/boomerangz | grep -Eq 'Type:[[:space:]]+DYN'
+			file_header=$(readelf -h /usr/bin/boomerangz)
+			grep -Eq 'Type:[[:space:]]+DYN' <<<"$file_header"
 		;;
 	esac
 	pacman -Q "$package_name"
