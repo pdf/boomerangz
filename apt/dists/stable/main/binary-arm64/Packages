@@ -1,18 +1,18 @@
 Package: boomerangz
 Architecture: arm64
-Version: 0.4.2
+Version: 0.4.3
 Priority: optional
 Section: admin
 Maintainer: Peter Fern <apt@boomerangz.org>
 Installed-Size: 14110
 Depends: zfsutils-linux
 Recommends: openssh-client
-Filename: pool/main/b/boomerangz/boomerangz_0.4.2_arm64.deb
-Size: 5552162
-MD5sum: a67b990d9cc4867bff91e18c369e7080
-SHA1: f5d65af950f0f5ccab5cd549039e508c2f88913b
-SHA256: baedb5f98068897821b4587eadeb7b1379cea5f3fd656cc2a5e6f6c3e401f7f2
-SHA512: a624c6db53f66862efc15551e046338f75919c4910899472ca9e985204a787da300db90f26184b061f4d3fa83aeb46efee12c42128e36e21ee4b8238054fd27b
+Filename: pool/main/b/boomerangz/boomerangz_0.4.3_arm64.deb
+Size: 5552236
+MD5sum: df7d36b38adc6c2a983d91f8723a335c
+SHA1: 54615a81192b21ab9267512e4d865ff340371bb1
+SHA256: fd8a149e0ec8d41983dd686349198b9dd6f95978f3c32f53ef44975c40f5880f
+SHA512: 68f34c8d3ba79e2fc389c13645eff280667fc75c66d39ca904a7d4ec381fb6a219ec9a5b4337a6ed8e98f88d597131f85d85bdacf12c8b77c289e8d50d07d019
 Homepage: https://boomerangz.org
 Description: Property-driven ZFS snapshot and replication manager
 
