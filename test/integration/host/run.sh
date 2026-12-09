@@ -78,7 +78,6 @@ readonly guest_artifacts=/var/tmp/boomerangz-integration-$run_id
 # runs rather than rebuilt per run ID. CI restores this directory from its
 # cache; locally it persists between runs.
 readonly image_cache=${BOOMERANGZ_IMAGE_CACHE:-${XDG_CACHE_HOME:-${HOME:-/tmp}/.cache}/boomerangz-integration}
-readonly base_image=$image_cache/$target_image_name
 # A provisioned image is keyed by everything that shapes it: the target's
 # provisioning inputs (see image-key.sh, which CI's cache key uses too). It is reused for a week at
 # most, so the guest still picks up kernel and OpenZFS updates without any
@@ -242,9 +241,17 @@ provisioned_fresh() {
 	[[ -f $provisioned_image && -n $(find "$provisioned_image" -mmin -"$provisioned_max_age_minutes" -print) ]]
 }
 
+# A target either pins its base image in config.sh or resolves it at download
+# time with an executable resolve-image.sh, for a distribution that prunes old
+# images; resolution happens only when the base image is actually needed.
+readonly image_resolver=$target_dir/resolve-image.sh
+if [[ ! -x $image_resolver ]]; then
+	for name in target_image_name target_image_url target_image_sha256; do
+		required_target_value "$name"
+	done
+fi
 for name in \
-	target_image_name target_image_url target_image_sha256 target_image_format \
-	target_system_size target_guest_user target_source_device target_destination_device \
+	target_image_format target_system_size target_guest_user target_source_device target_destination_device \
 	target_system_device target_data_device target_network_device target_memory_mib \
 	target_vcpus target_qemu_binary target_machine target_cpu target_seed_format \
 	target_poweroff_command target_provision_command; do
@@ -267,36 +274,61 @@ done
 
 uname -a >"$diagnostics/host-uname.txt"
 "$target_qemu_binary" --version >"$diagnostics/qemu-version.txt"
-# The adapter pins the base image's sha256, so that check doubles as the cache
-# validator: a cached file is used only while it still matches, and a version
-# bump changes both the name and the hash. prepare-image.sh makes system.img a
-# qcow2 backing-file reference to this path, so it must stay readable for the
-# whole run rather than be consumed like scratch.
+# The base image's sha256, pinned by the adapter or vouched for by its
+# resolver, doubles as the cache validator: a cached file is used only while
+# it still matches, and a new image changes both the name and the hash.
+# prepare-image.sh makes system.img a qcow2 backing-file reference to this
+# path, so it must stay readable for the whole run rather than be consumed
+# like scratch.
 mkdir -p "$image_cache"
-if provisioned_fresh; then
-	: # The provisioned image stands alone; the base image is not needed.
-elif printf '%s  %s\n' "$target_image_sha256" "$base_image" | sha256sum --status --check - 2>/dev/null; then
-	printf 'boomerangz integration: reusing cached %s\n' "$target_image_name"
-else
-	download=$(mktemp "$image_cache/.$target_image_name.XXXXXX")
-	curl --fail --location --silent --show-error "$target_image_url" --output "$download" || {
-		rm -f -- "$download"
-		fail "could not download $target_image_url"
-	}
-	printf '%s  %s\n' "$target_image_sha256" "$download" | sha256sum --check || {
-		rm -f -- "$download"
-		fail "base image checksum mismatch for $target_image_name"
-	}
-	chmod 0444 "$download"
-	# Rename inside the cache directory so a concurrent run sees either the
-	# previous file or the complete new one, never a partial download.
-	mv -f -- "$download" "$base_image"
-fi
+# Decide once whether the provisioned image is reused: it can age past a week
+# mid-run, and the download and the guest preparation must agree.
 provisioned=no
 if provisioned_fresh; then
+	provisioned=yes
+fi
+readonly provisioned
+base_image=
+if [[ $provisioned == no ]]; then
+	if [[ -x $image_resolver ]]; then
+		resolved=$("$image_resolver") || fail "could not resolve the $target base image"
+		{
+			read -r target_image_name
+			read -r target_image_url
+			read -r target_image_sha256
+		} <<<"$resolved"
+		[[ $target_image_name =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && $target_image_url == https://* &&
+			$target_image_sha256 =~ ^[0-9a-f]{64}$ ]] || fail "resolve-image.sh printed an unusable image: $resolved"
+		printf 'boomerangz integration: resolved %s base image %s\n' "$target" "$target_image_name"
+	fi
+	base_image=$image_cache/$target_image_name
+	if printf '%s  %s\n' "$target_image_sha256" "$base_image" | sha256sum --status --check - 2>/dev/null; then
+		printf 'boomerangz integration: reusing cached %s\n' "$target_image_name"
+	else
+		download=$(mktemp "$image_cache/.$target_image_name.XXXXXX")
+		curl --fail --location --silent --show-error "$target_image_url" --output "$download" || {
+			rm -f -- "$download"
+			fail "could not download $target_image_url"
+		}
+		printf '%s  %s\n' "$target_image_sha256" "$download" | sha256sum --check || {
+			rm -f -- "$download"
+			fail "base image checksum mismatch for $target_image_name"
+		}
+		chmod 0444 "$download"
+		# Rename inside the cache directory so a concurrent run sees either the
+		# previous file or the complete new one, never a partial download.
+		mv -f -- "$download" "$base_image"
+		# A resolved image is replaced as the distribution publishes new ones;
+		# drop the ones it superseded rather than keep a copy of each.
+		if [[ -n ${target_image_glob:-} ]]; then
+			find "$image_cache" -maxdepth 1 -type f -name "$target_image_glob" ! -name "$target_image_name" -delete
+		fi
+	fi
+fi
+readonly base_image
+if [[ $provisioned == yes ]]; then
 	printf 'boomerangz integration: reusing provisioned %s\n' "$(basename -- "$provisioned_image")"
 	"$target_dir/prepare-image.sh" "$provisioned_image" "$system_image" "$target_system_size"
-	provisioned=yes
 else
 	"$target_dir/prepare-image.sh" "$base_image" "$system_image" "$target_system_size"
 fi

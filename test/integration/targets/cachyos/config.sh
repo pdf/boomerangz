@@ -2,9 +2,8 @@
 
 # Target adapter consumed by the generic QEMU host harness.
 # shellcheck disable=SC2034
-target_image_name=Arch-Linux-x86_64-cloudimg-20260901.583572.qcow2
-target_image_url=https://geo.mirror.pkgbuild.com/images/v20260901.583572/Arch-Linux-x86_64-cloudimg-20260901.583572.qcow2
-target_image_sha256=e3e688f97a71b265ce202905a504253f60f3680cf57d011a45411c43bedfa930
+# The base image is the newest signed Arch cloud image; see resolve-image.sh.
+target_image_glob='Arch-Linux-x86_64-cloudimg-*.qcow2'
 target_image_format=qcow2
 target_system_size=16G
 target_guest_user=boomerangz-test

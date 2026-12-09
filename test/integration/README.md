@@ -222,7 +222,14 @@ host. The guest boots with the host's CPU, so a target provisions only packages
 built for the baseline x86-64 ISA and one image serves every host and CI
 runner. The CachyOS target bootstraps the CachyOS keyring from the `cachyos`
 repository database over HTTPS and adds only the baseline x86-64 repository,
-not the x86-64-v3, x86-64-v4 or Zen 4/5 ones. Later runs boot a fresh overlay
+not the x86-64-v3, x86-64-v4 or Zen 4/5 ones. Its base image is not pinned:
+Arch prunes cloud images after about three months, so
+`targets/cachyos/resolve-image.sh` takes the newest one on the mirror and
+accepts it only when the arch-boxes key, pinned by its primary fingerprint,
+signed its checksum. Provisioning runs `pacman -Syu` either way, so a pin
+would buy no reproducibility. `TestResolveImage`, host-safe like the shard
+tests, pins what the resolver accepts. The Ubuntu targets pin their images,
+which Ubuntu keeps. Later runs boot a fresh overlay
 of it with a new cloud-init seed, skipping the download and provisioning. A
 provisioned image older than a week is rebuilt, so kernel and OpenZFS updates
 still arrive; CI keeps the cache between runs and keys it by the week too.
