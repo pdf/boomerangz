@@ -357,6 +357,102 @@ func TestServerReloadReplacesSameAddressAuthentication(t *testing.T) {
 	}
 }
 
+// reserveTCPAddress returns a loopback address that was free a moment ago, for
+// tests that must name the same address across a reload.
+func reserveTCPAddress(t *testing.T) string {
+	t.Helper()
+	reservation, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := reservation.Addr().String()
+	if err := reservation.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return address
+}
+
+func TestServerReloadRenamesTCPReceiver(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	certificate, key := writeCertificate(t, dir)
+	address := reserveTCPAddress(t)
+	cfg := config.Defaults()
+	cfg.Paths.SocketPath = filepath.Join(dir, "control.sock")
+	cfg.Paths.IdentityDir = filepath.Join(dir, "identity")
+	cfg.Listeners["before"] = config.ListenerConfig{Network: "tcp", Address: address, AuthMode: "token", TLSCert: certificate, TLSKey: key, ReplicationRoots: []string{"tank/backups"}}
+	server, err := StartServerWithReplication(cfg, &fakeRuntime{}, remoteTestBackend{}, "/bin/true", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = server.Close() }()
+	next := cfg.Clone()
+	next.Listeners["after"] = next.Listeners["before"]
+	delete(next.Listeners, "before")
+	if err := server.Reload(next); err != nil {
+		t.Fatalf("rename on the same address: %v", err)
+	}
+	server.mu.Lock()
+	_, kept := server.endpoints["before"]
+	renamed := server.endpoints["after"]
+	server.mu.Unlock()
+	if kept {
+		t.Fatal("renamed receiver is still registered under its old name")
+	}
+	if renamed == nil || renamed.definition.Address != address {
+		t.Fatalf("renamed receiver endpoint=%+v, want one on %s", renamed, address)
+	}
+	store, err := NewTokenStore(cfg.Paths.IdentityDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bundle, err := CreatePairingBundle(store, address, certificate, "", "localhost", false, "", "", []string{"replicate"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	connection, err := DialPairingConnection(bundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = connection.Close() }()
+	if _, err := remoterpc.NewRemoteServiceClient(connection).Capabilities(t.Context(), &remoterpc.CapabilitiesRequest{}); err != nil {
+		t.Fatalf("renamed receiver does not serve replication: %v", err)
+	}
+}
+
+func TestServerReloadSwapsListenerAddresses(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	certificate, key := writeCertificate(t, dir)
+	first, second := reserveTCPAddress(t), reserveTCPAddress(t)
+	cfg := config.Defaults()
+	cfg.Paths.SocketPath = filepath.Join(dir, "control.sock")
+	cfg.Paths.IdentityDir = filepath.Join(dir, "identity")
+	cfg.Listeners["a"] = config.ListenerConfig{Network: "tcp", Address: first, AuthMode: "token", TLSCert: certificate, TLSKey: key}
+	cfg.Listeners["b"] = config.ListenerConfig{Network: "tcp", Address: second, AuthMode: "token", TLSCert: certificate, TLSKey: key}
+	server, err := StartServer(cfg, &fakeRuntime{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = server.Close() }()
+	next := cfg.Clone()
+	next.Listeners["a"], next.Listeners["b"] = cfg.Listeners["b"], cfg.Listeners["a"]
+	if err := server.Reload(next); err != nil {
+		t.Fatalf("swap listener addresses: %v", err)
+	}
+	server.mu.Lock()
+	defer server.mu.Unlock()
+	if got := server.endpoints["a"].definition.Address; got != second {
+		t.Errorf("listener a address=%s, want %s", got, second)
+	}
+	if got := server.endpoints["b"].definition.Address; got != first {
+		t.Errorf("listener b address=%s, want %s", got, first)
+	}
+	if len(server.listeners) != 3 {
+		t.Errorf("active listeners=%d, want 3", len(server.listeners))
+	}
+}
+
 func TestServerNeverReplacesNonSocket(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
