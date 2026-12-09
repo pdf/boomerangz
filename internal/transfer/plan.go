@@ -551,7 +551,14 @@ func Build(request Request, view View, installation string) (Plan, error) {
 			if p.Discard == policy.DiscardOff && remoteMember {
 				return plan, fmt.Errorf("remote %s has no configured root %s, which %s's stream receives beneath and only %s's own stream would create; create it on the remote, or send %s to this remote too", request.RemoteName, parent, stream.Dataset, request.Source, request.Source)
 			}
-			return plan, fmt.Errorf("receive parent %s does not exist", parent)
+			where := ""
+			if requestTransport(request) != "local" {
+				where = " on remote " + request.RemoteName
+			}
+			if p.Discard == policy.DiscardOff {
+				return plan, fmt.Errorf("%s, the parent of configured root %s, does not exist%s", parent, request.DestinationRoot, where)
+			}
+			return plan, fmt.Errorf("configured root %s does not exist%s; under discard=%s it is a container the replica is received beneath, so create it and delegate permissions on it", parent, where, p.Discard)
 		}
 	} else {
 		var latest zfs.Object
