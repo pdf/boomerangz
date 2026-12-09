@@ -87,7 +87,10 @@ _boomerangz_options() {
         'pairing create')
             printf '%s' '-h --help --config --config-dir --listener --client-cert --client-key --scope --expires-in'
             ;;
-        'pairing import'|'pairing list'|'pairing revoke')
+        'pairing import')
+            printf '%s' '-h --help --config --config-dir --replace'
+            ;;
+        'pairing list'|'pairing revoke')
             printf '%s' '-h --help --config --config-dir'
             ;;
         'dataset list')

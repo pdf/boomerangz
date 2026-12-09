@@ -75,6 +75,12 @@ and trust information comes from the imported pairing.
 When `tls_cert` and `tls_key` are omitted, Boomerangz manages the server CA and
 certificate. When `client_ca` is omitted for mTLS, it manages a client CA.
 
+The managed server CA is kept per listener name, under
+`pki/listeners/NAME/` in `identity_dir`. Renaming a listener that uses it gives
+it a new server CA, and pairings issued under the old name stop verifying; see
+[Rename a listener with a managed identity](/guide/remotes#rename-a-listener-with-a-managed-identity).
+The managed client CA is shared by every listener and is unaffected.
+
 ## Complete examples
 
 SSH destination:

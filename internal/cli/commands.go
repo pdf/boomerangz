@@ -230,8 +230,9 @@ func (c *pairingCreateCommand) Run(env *commandEnvironment) error {
 }
 
 type pairingImportCommand struct {
-	Name   string `arg:"" required:"" help:"Local credential name."`
-	Bundle string `arg:"" required:"" type:"existingfile" help:"Pairing bundle JSON file."`
+	Name    string `arg:"" required:"" help:"Local credential name."`
+	Bundle  string `arg:"" required:"" type:"existingfile" help:"Pairing bundle JSON file."`
+	Replace bool   `help:"Replace an existing credential of the same name."`
 }
 
 func (c *pairingImportCommand) Run(env *commandEnvironment) error {
@@ -239,7 +240,7 @@ func (c *pairingImportCommand) Run(env *commandEnvironment) error {
 	if err != nil {
 		return err
 	}
-	return runPairingImport(env.Stdout, loaded.Config, c.Name, c.Bundle)
+	return runPairingImport(env.Stdout, loaded.Config, c.Name, c.Bundle, c.Replace)
 }
 
 type pairingListCommand struct{}

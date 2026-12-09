@@ -599,7 +599,7 @@ func TestTLSScopedTokenAndPairing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	imported, err := ImportPairingBundle(filepath.Join(dir, "credentials"), "server", encoded)
+	imported, err := ImportPairingBundle(filepath.Join(dir, "credentials"), "server", encoded, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -697,7 +697,7 @@ func TestImportDropsRetiredScopes(t *testing.T) {
 		}
 		return encoded
 	}
-	imported, err := ImportPairingBundle(dir, "old", encode(t, "prune", "replicate"))
+	imported, err := ImportPairingBundle(dir, "old", encode(t, "prune", "replicate"), false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -706,7 +706,7 @@ func TestImportDropsRetiredScopes(t *testing.T) {
 		t.Fatalf("loaded scopes=%v err=%v", loaded.Scopes, err)
 	}
 	// A token whose only scope was retired never authorized anything.
-	if _, err := ImportPairingBundle(dir, "only-prune", encode(t, "prune")); err == nil || !strings.Contains(err.Error(), "retired") {
+	if _, err := ImportPairingBundle(dir, "only-prune", encode(t, "prune"), false); err == nil || !strings.Contains(err.Error(), "retired") {
 		t.Fatalf("prune-only bundle imported: %v", err)
 	}
 }
@@ -738,7 +738,7 @@ func TestPairingWritesInheritServiceOwnership(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	imported, err := ImportPairingBundle(credentialsDir, "home-backup", encoded)
+	imported, err := ImportPairingBundle(credentialsDir, "home-backup", encoded, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -960,4 +960,67 @@ func (fixedRuntime) Trigger([]string) ([]string, error) { panic("not used") }
 func (fixedRuntime) Reconcile()                         { panic("not used") }
 func (fixedRuntime) Clean(context.Context, []string, bool, bool, bool, []string, bool) ([]lifecycle.CleanPlan, error) {
 	panic("not used")
+}
+
+func TestImportRefusesExistingCredentialWithoutReplace(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	first := importTestBundle(t, strings.Repeat("ab", 16))
+	imported, err := ImportPairingBundle(dir, "home-backup", first, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = ImportPairingBundle(dir, "home-backup", importTestBundle(t, strings.Repeat("ef", 16)), false)
+	if err == nil || !strings.Contains(err.Error(), "--replace") {
+		t.Fatalf("second import err=%v, want one naming --replace", err)
+	}
+	loaded, err := LoadPairingBundle(imported)
+	if err != nil || loaded.TokenID != strings.Repeat("ab", 16) {
+		t.Fatalf("existing credential changed: token=%s err=%v", loaded.TokenID, err)
+	}
+}
+
+func TestImportReplacesExistingCredential(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	if _, err := ImportPairingBundle(dir, "home-backup", importTestBundle(t, strings.Repeat("ab", 16)), false); err != nil {
+		t.Fatal(err)
+	}
+	imported, err := ImportPairingBundle(dir, "home-backup", importTestBundle(t, strings.Repeat("ef", 16)), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := LoadPairingBundle(imported)
+	if err != nil || loaded.TokenID != strings.Repeat("ef", 16) {
+		t.Fatalf("replaced credential token=%s err=%v", loaded.TokenID, err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "home-backup.json" {
+		t.Fatalf("credentials directory holds %v, want only home-backup.json", entries)
+	}
+}
+
+func TestImportReplaceCreatesMissingCredential(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	imported, err := ImportPairingBundle(dir, "home-backup", importTestBundle(t, strings.Repeat("ab", 16)), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadPairingBundle(imported); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func importTestBundle(t *testing.T, tokenID string) []byte {
+	t.Helper()
+	bundle := PairingBundle{Version: 1, Endpoint: "localhost:7443", TrustMode: "system", ServerName: "localhost", TokenID: tokenID, Secret: strings.Repeat("cd", 32), Scopes: []string{"replicate"}}
+	encoded, err := json.Marshal(bundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return encoded
 }

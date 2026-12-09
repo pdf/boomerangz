@@ -184,7 +184,12 @@ and
 .BR admin .
 .TP
 .B pairing import NAME BUNDLE
-Import a pairing bundle under a local credential name.
+Import a pairing bundle under a local credential name. An existing credential
+of that name is refused unless
+.B --replace
+is given, which swaps it for the new bundle in one step; run
+.B config reload
+afterwards so the daemon uses it.
 .TP
 .B pairing list
 List issued and imported pairings.

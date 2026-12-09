@@ -21,7 +21,8 @@ _boomerangz_options() {
     'migrate ') reply=(-h --help --config --config-dir --all --apply --json) ;;
     'version ') reply=(-h --help --json) ;;
     'pairing create') reply=(-h --help --config --config-dir --listener --client-cert --client-key --scope --expires-in) ;;
-    'pairing import'|'pairing list'|'pairing revoke') reply=(-h --help --config --config-dir) ;;
+    'pairing import') reply=(-h --help --config --config-dir --replace) ;;
+    'pairing list'|'pairing revoke') reply=(-h --help --config --config-dir) ;;
     'dataset list') reply=(-h --help --config --config-dir --status --json) ;;
     'dataset inspect') reply=(-h --help --config --config-dir --json) ;;
     'dataset adopt'|'dataset reseed'|'dataset abort-receive') reply=(-h --help --config --config-dir --apply --json) ;;

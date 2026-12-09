@@ -148,7 +148,7 @@ func importedNativeCredential(t *testing.T, identityDir, credentialsDir, name st
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := control.ImportPairingBundle(credentialsDir, name, encoded); err != nil {
+	if _, err := control.ImportPairingBundle(credentialsDir, name, encoded, false); err != nil {
 		t.Fatal(err)
 	}
 	return name
